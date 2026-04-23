@@ -1,0 +1,70 @@
+trigger:
+  branches:
+    include:
+      - release
+      - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  - group: STRIPE_PUBLISHABLE_KEYS
+
+steps:
+  - task: NodeTool@0
+    inputs:
+      versionSpec: '20.x'
+    displayName: 'Setup Node.js'
+
+  - script: npm ci
+    displayName: 'Install dependencies'
+
+  - script: |
+      echo "Configurando variables según la rama..."
+      if [ "$(Build.SourceBranchName)" == "main" ]; then
+        echo "Entorno: PRODUCCIÓN"
+        rm -f .env.qa
+        cp .env.production .env
+      elif [ "$(Build.SourceBranchName)" == "release" ]; then
+        echo "Entorno: QA (Staging)"
+        rm -f .env.production
+        cp .env.qa .env
+      fi
+    displayName: 'Set environment variables'
+
+  - script: |
+      echo "Inyectando Stripe Publishable Key..."
+      if [ "$(Build.SourceBranchName)" == "main" ]; then
+        echo "Usando clave de producción"
+        sed -i "s|^VITE_PUBLISHABLE_KEY=.*|VITE_PUBLISHABLE_KEY=$(VITE_PUBLISHABLE_KEY_PROD)|" .env
+      elif [ "$(Build.SourceBranchName)" == "release" ]; then
+        echo "Usando clave de QA (staging)"
+        sed -i "s|^VITE_PUBLISHABLE_KEY=.*|VITE_PUBLISHABLE_KEY=$(VITE_PUBLISHABLE_KEY_QA)|" .env
+      fi
+
+      echo "Verificando inserción de la clave..."
+      grep VITE_PUBLISHABLE_KEY .env || echo "No se encontró VITE_PUBLISHABLE_KEY en el archivo .env"
+    displayName: 'Inject Stripe Key into .env'
+
+  - script: npm run build
+    displayName: 'Build frontend'
+
+  - ${{ if eq(variables['Build.SourceBranchName'], 'main') }}:
+    - task: AzureWebApp@1
+      displayName: 'Deploy to PRODUCTION App Service'
+      inputs:
+        azureSubscription: 'CorazonDeBarroConnection'
+        appName: 'Corazon-de-Barro'
+        package: '$(System.DefaultWorkingDirectory)/dist'
+        appType: 'webAppLinux'
+        startupCommand: 'pm2 serve /home/site/wwwroot --no-daemon --spa'
+
+  - ${{ if eq(variables['Build.SourceBranchName'], 'release') }}:
+    - task: AzureWebApp@1
+      displayName: 'Deploy to STAGING App Service'
+      inputs:
+        azureSubscription: 'CorazonDeBarroConnection'
+        appName: 'cb-staging'
+        package: '$(System.DefaultWorkingDirectory)/dist'
+        appType: 'webAppLinux'
+        startupCommand: 'pm2 serve /home/site/wwwroot --no-daemon --spa'
